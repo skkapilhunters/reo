@@ -1,74 +1,90 @@
 import asyncio
-import os
-import tempfile
-import aiohttp
 import discord
 from discord.ext import commands
+import wavelink
 
 VOICE_CHANNEL_ID = 1574806081094287440
 MUSIC_URL = (
-    "https://ygftwrgyknkgtwlwbtvb.supabase.co/storage/v1/object/public/music/somvaar.mp3"
+    "https://ygftwrgyknkgtwlwbtvb.supabase.co/storage/v1/object/public/music/"
+    "Devender%20Ahlawat%20-%20Somvaar.ogg"
 )
+LAVALINK_URI = "http://193.226.78.187:7713"
+LAVALINK_PASSWORD = "CodeX"
 
 
-class MusicAutoJoin(commands.Cog):
+class MusicWavelinkAutoJoin(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._startup_task: asyncio.Task | None = None
-        self._audio_path: str | None = None
+        self._rejoin_task: asyncio.Task | None = None
+        self._pool_initialized = False
 
-    async def _download_audio(self) -> str:
-        if self._audio_path and os.path.exists(self._audio_path):
-            return self._audio_path
+    def _has_connected_node(self) -> bool:
+        return any(
+            node.status == wavelink.NodeStatus.CONNECTED
+            for node in wavelink.Pool.nodes.values()
+        )
 
-        file_path = os.path.join(tempfile.gettempdir(), "somvaar_bot_audio.mp3")
-
-        async with aiohttp.ClientSession() as session:
-            async with session.get(MUSIC_URL) as resp:
-                resp.raise_for_status()
-                with open(file_path, "wb") as f:
-                    while True:
-                        chunk = await resp.content.read(65536)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-
-        self._audio_path = file_path
-        return file_path
-
-    def _start_playback(self, vc: discord.VoiceClient, audio_path: str):
-        if not vc.is_connected() or vc.is_playing():
-            return
-
-        def after_playing(error: Exception | None):
-            if error:
-                print(f"[-] FFmpeg / Playback error: {error}")
-            if vc.is_connected() and not vc.is_playing():
-                asyncio.run_coroutine_threadsafe(
-                    self._schedule_next_loop(vc, audio_path),
-                    self.bot.loop,
-                )
+    async def _connect_node(self) -> bool:
+        if self._has_connected_node():
+            return True
 
         try:
-            source = discord.FFmpegPCMAudio(audio_path)
-            vc.play(source, after=after_playing)
-            print("[+] Playback started via FFmpegPCMAudio.")
-        except Exception as e:
-            print(f"[-] Failed to start vc.play (check if ffmpeg is installed): {e}")
+            if not self._pool_initialized:
+                nodes = [
+                    wavelink.Node(
+                        uri=LAVALINK_URI,
+                        password=LAVALINK_PASSWORD,
+                        retries=5,
+                    )
+                ]
+                await wavelink.Pool.connect(
+                    nodes=nodes,
+                    client=self.bot,
+                    cache_capacity=100,
+                )
+                self._pool_initialized = True
+            else:
+                for node in list(wavelink.Pool.nodes.values()):
+                    if node.status != wavelink.NodeStatus.CONNECTED:
+                        await node.connect()
 
-    async def _schedule_next_loop(self, vc: discord.VoiceClient, audio_path: str):
-        await asyncio.sleep(1)
-        self._start_playback(vc, audio_path)
+            if self._has_connected_node():
+                print("[+] Connected to Lavalink node.")
+                return True
+
+            print("[-] Lavalink connect finished, but no node is in CONNECTED state.")
+            return False
+        except Exception as e:
+            print(f"[-] Lavalink connection failed: {e}")
+            return False
+
+    async def _play_track(self, player: wavelink.Player):
+        tracks = await wavelink.Playable.search(MUSIC_URL)
+        if not tracks:
+            print(f"[-] No playable tracks returned by Lavalink for: {MUSIC_URL}")
+            return
+
+        track = tracks[0]
+        if isinstance(tracks, wavelink.Playlist) and tracks.tracks:
+            track = tracks.tracks[0]
+
+        await player.play(track)
+        print(f"[+] Playing '{track.title}' via Lavalink.")
 
     async def ensure_joined_and_playing(self):
         await self.bot.wait_until_ready()
+
+        ok = await self._connect_node()
+        if not ok:
+            return
 
         channel = self.bot.get_channel(VOICE_CHANNEL_ID)
         if channel is None:
             try:
                 channel = await self.bot.fetch_channel(VOICE_CHANNEL_ID)
             except Exception as e:
-                print(f"[-] Could not fetch voice channel {VOICE_CHANNEL_ID}: {e}")
+                print(f"[-] Could not fetch VC {VOICE_CHANNEL_ID}: {e}")
                 return
 
         if not isinstance(channel, discord.VoiceChannel):
@@ -76,17 +92,21 @@ class MusicAutoJoin(commands.Cog):
             return
 
         try:
-            vc = channel.guild.voice_client
-            if vc is None:
-                vc = await channel.connect(reconnect=True)
-            elif vc.channel.id != channel.id:
-                await vc.move_to(channel)
+            player: wavelink.Player | None = channel.guild.voice_client  # type: ignore
+            if player is None:
+                player = await channel.connect(cls=wavelink.Player)
+            elif not isinstance(player, wavelink.Player):
+                await player.disconnect(force=True)
+                player = await channel.connect(cls=wavelink.Player)
+            elif player.channel != channel:
+                await player.move_to(channel)
 
-            audio_path = await self._download_audio()
-            self._start_playback(vc, audio_path)
+            if not player.playing:
+                await self._play_track(player)
+
             print(f"[+] Joined VC '{channel.name}' ({channel.id}).")
         except Exception as e:
-            print(f"[-] Failed to join VC or start playback: {e}")
+            print(f"[-] Failed to join VC or start Lavalink playback: {e}")
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -94,6 +114,14 @@ class MusicAutoJoin(commands.Cog):
             self._startup_task = self.bot.loop.create_task(
                 self.ensure_joined_and_playing()
             )
+
+    @commands.Cog.listener()
+    async def on_wavelink_track_end(self, payload: wavelink.TrackEndEventPayload):
+        player = payload.player
+        if player and player.connected and player.channel and player.channel.id == VOICE_CHANNEL_ID:
+            await asyncio.sleep(1)
+            if not player.playing:
+                await self._play_track(player)
 
     @commands.Cog.listener()
     async def on_voice_state_update(
@@ -107,18 +135,19 @@ class MusicAutoJoin(commands.Cog):
 
         if before.channel and before.channel.id == VOICE_CHANNEL_ID and after.channel is None:
             await asyncio.sleep(2)
-            if self._startup_task is None or self._startup_task.done():
-                self._startup_task = self.bot.loop.create_task(
+            if self._rejoin_task is None or self._rejoin_task.done():
+                self._rejoin_task = self.bot.loop.create_task(
                     self.ensure_joined_and_playing()
                 )
 
     async def cog_unload(self):
-        if self._startup_task and not self._startup_task.done():
-            self._startup_task.cancel()
+        for task in (self._startup_task, self._rejoin_task):
+            if task and not task.done():
+                task.cancel()
         for guild in self.bot.guilds:
             if guild.voice_client:
                 await guild.voice_client.disconnect(force=True)
 
 
 async def setup(bot: commands.Bot):
-    await bot.add_cog(MusicAutoJoin(bot))
+    await bot.add_cog(MusicWavelinkAutoJoin(bot))
