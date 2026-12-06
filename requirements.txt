@@ -1,7 +1,7 @@
 # --- Core Bot Requirements ---
 discord.py
 python-dotenv
-
+ffmpeg
 # --- Networking & Requests ---
 aiohttp
 requests
