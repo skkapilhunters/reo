@@ -5,8 +5,7 @@ import wavelink
 
 VOICE_CHANNEL_ID = 1574806081094287440
 MUSIC_URL = (
-    "https://ygftwrgyknkgtwlwbtvb.supabase.co/storage/v1/object/public/music/"
-    "Devender%20Ahlawat%20-%20Somvaar.ogg"
+    "https://ygftwrgyknkgtwlwbtvb.supabase.co/storage/v1/object/public/music/somvaar.mp3"
 )
 LAVALINK_URI = "http://193.226.78.187:7713"
 LAVALINK_PASSWORD = "CodeX"
