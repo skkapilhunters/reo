@@ -2,6 +2,8 @@
 discord.py
 python-dotenv
 ffmpeg
+PyNaCl
+
 # --- Networking & Requests ---
 aiohttp
 requests
