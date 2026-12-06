@@ -2,12 +2,14 @@
 discord.py
 python-dotenv
 ffmpeg
-PyNaCl
+wavelink
 
 # --- Networking & Requests ---
 aiohttp
 requests
 curl_cffi
+PyNaCl
+davey
 
 # --- Database & Caching ---
 motor
